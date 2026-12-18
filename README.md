@@ -87,13 +87,16 @@ That means ordinary score refreshes do not require a newly signed extension once
 
 ## Publishing Score Updates
 
-After running:
+The monthly macOS LaunchAgent runs `scripts/refresh-cache.sh --publish` on the
+first of each month. After a successful refresh, the script commits the public
+cache, HTML report, and bundled Firefox cache in a temporary Git worktree and
+pushes to `main`. GitHub Actions then deploys the report and public cache.
+The LaunchAgent logs to `~/Library/Logs/criterion-imdb-refresh.log` and uses
+the Mac user's existing Git credentials.
 
-```bash
-npm run refresh:criterion
-```
-
-push the repo updates to GitHub so `docs/criterion-cache.json` and `docs/criterion-movies.html` are updated remotely on GitHub Pages. Then in Firefox, use the extension option:
+For a local-only refresh, run `npm run refresh:criterion`. To publish an
+already-generated refresh, run `zsh scripts/publish-refresh.sh` from the repo.
+Once GitHub Pages has deployed, use this option in Firefox to fetch the cache:
 
 - `Fetch latest scores from GitHub`
 

@@ -7,6 +7,11 @@ const os = require("os");
 
 const CRITERION_FILMS_URL = "https://films.criterionchannel.com/";
 const CRITERION_BROWSE_URL = "https://www.criterionchannel.com/browse";
+const CURRENT_CRITERION_FILMS_API_URL = "https://www.criterionchannel.com/api/all-films/results";
+const CURRENT_CRITERION_FILM_URLS = [
+  CRITERION_BROWSE_URL,
+  "https://www.criterionchannel.com/new",
+];
 const EXTRA_COLLECTION_SEED_URLS = [
   "https://www.criterionchannel.com/exclusive-streaming-premieres",
 ];
@@ -36,6 +41,7 @@ const ALLOWED_IMDB_KINDS = new Set([
   "tvSpecial"
 ]);
 const REQUEST_TIMEOUT_MS = 15000;
+const CURRENT_CRITERION_API_PAGE_DELAY_MS = 800;
 const MAX_BROWSE_COLLECTION_API_URLS = 250;
 const MAX_BROWSE_DETAIL_BACKFILL_URLS = 200;
 const OMDB_API_URL = "https://www.omdbapi.com/";
@@ -698,12 +704,148 @@ async function fetchWithRetry(url, accept, maxAttempts = 4, extraHeaders = {}, r
   throw new Error(`Request failed (${lastStatus || "unknown"}) for ${url}`);
 }
 
+function parseCurrentCriterionFilmCards(html, baseUrl = CRITERION_BROWSE_URL) {
+  const cardBlocks = html.match(/<li\b[^>]*>[\s\S]*?<\/li>/gi) || [];
+  const filmsByUrl = new Map();
+
+  for (const block of cardBlocks) {
+    const rawHref = block.match(/href="([^"#?]*\/films\/[^"#?]+)"/i)?.[1] || "";
+    if (!rawHref) {
+      continue;
+    }
+
+    let url;
+    try {
+      url = normalizeCriterionUrl(new URL(rawHref, baseUrl).href);
+    } catch (_error) {
+      continue;
+    }
+
+    const title = stripTags(
+      block.match(/<h[23][^>]*>([\s\S]*?)<\/h[23]>/i)?.[1] ||
+      block.match(/<img[^>]+alt="([^"]+)"/i)?.[1] ||
+      ""
+    ).trim();
+    const yearText = block.match(/<span[^>]*>\s*((?:18|19|20)\d{2})\s*<\/span>/i)?.[1] ||
+      block.match(/\b((?:18|19|20)\d{2})\b/)?.[1] ||
+      "";
+    const year = Number.parseInt(yearText, 10);
+
+    if (!title || !Number.isInteger(year)) {
+      continue;
+    }
+
+    const film = {
+      title: decodeHtml(title),
+      director: "",
+      country: "",
+      year,
+      url,
+    };
+    const existing = filmsByUrl.get(url);
+    if (!existing || film.title.length > existing.title.length) {
+      filmsByUrl.set(url, film);
+    }
+  }
+
+  return [...filmsByUrl.values()];
+}
+
+function criterionFilmSlug(title) {
+  return normalizeText(title).replace(/\s+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function parseCurrentCriterionFilmApiItems(items, baseUrl = "https://www.criterionchannel.com") {
+  const filmsById = new Map();
+
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || item.contentType !== "film" || !item.mediaid || !item.title) {
+      continue;
+    }
+
+    const year = Number.parseInt(String(item.release_date || item.year || "").slice(0, 4), 10);
+    if (!Number.isInteger(year)) {
+      continue;
+    }
+
+    const slug = criterionFilmSlug(item.title);
+    const url = `${baseUrl}/films/${encodeURIComponent(item.mediaid)}${slug ? `/${slug}` : ""}`;
+    filmsById.set(item.mediaid, {
+      title: decodeHtml(String(item.title)),
+      director: "",
+      country: "",
+      year,
+      url: normalizeCriterionUrl(url),
+    });
+  }
+
+  return [...filmsById.values()];
+}
+
+async function fetchCurrentCriterionFilmApi() {
+  const filmsByUrl = new Map();
+  let paginationKey = "";
+  let pageCount = 0;
+
+  while (pageCount < 100) {
+    if (pageCount > 0) {
+      await sleep(CURRENT_CRITERION_API_PAGE_DELAY_MS);
+    }
+
+    const pageUrl = new URL(CURRENT_CRITERION_FILMS_API_URL);
+    pageUrl.searchParams.set("page_limit", "60");
+    if (paginationKey) {
+      pageUrl.searchParams.set("pagination_key", paginationKey);
+    }
+
+    const payload = await fetchJson(pageUrl.href);
+    const pageFilms = parseCurrentCriterionFilmApiItems(payload?.items);
+    for (const film of pageFilms) {
+      filmsByUrl.set(film.url, film);
+    }
+
+    pageCount += 1;
+    const nextKey = String(payload?.paging?.next_pagination_key || "");
+    if (!nextKey || nextKey === paginationKey) {
+      break;
+    }
+    paginationKey = nextKey;
+  }
+
+  return [...filmsByUrl.values()];
+}
+
+async function fetchCurrentCriterionFilms() {
+  const pages = await mapWithConcurrency(CURRENT_CRITERION_FILM_URLS, 2, async (url) => {
+    try {
+      return { url, html: await fetchText(url) };
+    } catch (error) {
+      console.warn(`Could not fetch current Criterion page ${url}: ${error.message}`);
+      return null;
+    }
+  });
+
+  const filmsByUrl = new Map();
+  for (const page of pages.filter(Boolean)) {
+    for (const film of parseCurrentCriterionFilmCards(page.html, page.url)) {
+      filmsByUrl.set(film.url, film);
+    }
+  }
+
+  return [...filmsByUrl.values()];
+}
+
 async function fetchCriterionFilms() {
-  const html = await fetchText(CRITERION_FILMS_URL);
+  let html = "";
+  try {
+    html = await fetchText(CRITERION_FILMS_URL);
+  } catch (error) {
+    console.warn(`Could not fetch legacy Criterion film table: ${error.message}`);
+  }
+
   const rowRegex = /<tr class="criterion-channel__tr"[\s\S]*?<\/tr>/g;
   const rows = html.match(rowRegex) || [];
-
-  return rows
+  const legacyFilms = rows
     .map((row) => {
       const url = row.match(/data-href="([^"]+)"/)?.[1] || "";
       const title = stripTags(row.match(/criterion-channel__td--title">([\s\S]*?)<\/td>/)?.[1] || "");
@@ -719,6 +861,23 @@ async function fetchCriterionFilms() {
       return { title, director, country, year, url };
     })
     .filter(Boolean);
+
+  if (legacyFilms.length > 0) {
+    return legacyFilms;
+  }
+
+  console.warn("Legacy Criterion film table is empty; using current Criterion catalog API.");
+  try {
+    const currentFilms = await fetchCurrentCriterionFilmApi();
+    if (currentFilms.length > 0) {
+      return currentFilms;
+    }
+    console.warn("Current Criterion catalog API returned no films; using current Criterion card pages.");
+  } catch (error) {
+    console.warn(`Could not fetch current Criterion catalog API: ${error.message}`);
+  }
+
+  return fetchCurrentCriterionFilms();
 }
 
 function isBrowsableFilmUrl(url) {
@@ -1046,6 +1205,7 @@ async function fetchBrowseApiSupplement(args) {
   } catch (error) {
     console.warn(`Could not fetch browse page for API supplement: ${error.message}`);
     return {
+      films: [],
       pageUrls: [],
       hubPageCount: 0,
       crawledCollectionApiUrlCount: 0,
@@ -1058,6 +1218,7 @@ async function fetchBrowseApiSupplement(args) {
 
   if (!firstPayload || !token) {
     return {
+      films: [],
       pageUrls: [],
       hubPageCount: 0,
       crawledCollectionApiUrlCount: 0,
@@ -1458,11 +1619,6 @@ async function fetchBrowseSupplement(args) {
     );
   }
 
-  saveBrowseSupplementCache(args.browseCacheFile, {
-    updatedAt: new Date().toISOString(),
-    films: apiFilms,
-  });
-
   const apiResolvedFilms = await fetchCriterionChannelPages(apiBackfillUrls, args);
   for (const film of apiFilms) {
     const normalizedUrl = normalizeCriterionUrl(film.url);
@@ -1510,14 +1666,15 @@ async function fetchBrowseSupplement(args) {
   const completedFilms = films
     .map((film) => resolvedByUrl.get(normalizeCriterionUrl(film.url)) || film)
     .filter((film) => film && film.title && Number.isInteger(film.year) && film.url);
+  const finalFilms = completedFilms.length > 0 ? completedFilms : cachedBrowseFilms;
 
   saveBrowseSupplementCache(args.browseCacheFile, {
     updatedAt: new Date().toISOString(),
-    films: completedFilms,
+    films: finalFilms,
   });
 
   return {
-    films: completedFilms,
+    films: finalFilms,
     collectionUrlCount: seedCollectionUrls.length,
     crawledCollectionUrlCount: seenCollectionUrls.size,
     hubPageCount: apiSupplement.hubPageCount,
@@ -1535,28 +1692,45 @@ function mergeCriterionFilms(primaryFilms, supplementalFilms) {
       continue;
     }
 
-    const key = [
-      normalizeText(film.title),
-      film.year,
-      normalizeText(film.director || ""),
-    ].join("|");
-    const existing = merged.get(key);
+    const titleYear = `${normalizeText(film.title)}|${film.year}`;
+    const matchingKey = [...merged.keys()].find((key) => {
+      const existing = merged.get(key);
+      if (!existing || `${normalizeText(existing.title)}|${existing.year}` !== titleYear) {
+        return false;
+      }
 
-    if (!existing) {
+      const existingDirector = normalizeText(existing.director || "");
+      const nextDirector = normalizeText(film.director || "");
+      return !existingDirector || !nextDirector || existingDirector === nextDirector;
+    });
+
+    if (!matchingKey) {
+      const key = [titleYear, normalizeText(film.director || "")].join("|");
       merged.set(key, film);
       continue;
     }
 
+    const existing = merged.get(matchingKey);
     const existingIsVideo = isCriterionVideoUrl(existing.url);
     const nextIsVideo = isCriterionVideoUrl(film.url);
 
     if (existingIsVideo && !nextIsVideo) {
-      merged.set(key, film);
+      merged.set(matchingKey, film);
       continue;
     }
 
-    if (existingIsVideo === nextIsVideo && film.url.length < existing.url.length) {
-      merged.set(key, film);
+    const existingIsFilmPage = String(existing.url).includes("/films/");
+    const nextIsFilmPage = String(film.url).includes("/films/");
+    merged.set(matchingKey, {
+      ...existing,
+      ...film,
+      director: film.director || existing.director || "",
+      country: film.country || existing.country || "",
+      url: existingIsFilmPage && !nextIsFilmPage ? existing.url : nextIsFilmPage ? film.url : existing.url,
+    });
+
+    if (existingIsFilmPage && nextIsFilmPage) {
+      merged.get(matchingKey).url = existing.url;
     }
   }
 
@@ -1898,7 +2072,14 @@ function lookupPriorityForFilm(film, cache) {
 function prioritizeFilmsForLookup(films, cache) {
   return films
     .slice()
-    .sort((left, right) => lookupPriorityForFilm(left, cache) - lookupPriorityForFilm(right, cache));
+    .sort((left, right) => {
+      const priorityDifference = lookupPriorityForFilm(left, cache) - lookupPriorityForFilm(right, cache);
+      if (priorityDifference !== 0) {
+        return priorityDifference;
+      }
+
+      return (Number(right.year) || 0) - (Number(left.year) || 0) || left.title.localeCompare(right.title);
+    });
 }
 
 function writeUnresolvedReport(unresolvedFile, films) {
@@ -2853,7 +3034,15 @@ async function main() {
 
 }
 
-main().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  mergeCriterionFilms,
+  parseCurrentCriterionFilmCards,
+  parseCurrentCriterionFilmApiItems,
+};
