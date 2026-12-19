@@ -283,7 +283,8 @@
     const hostname = url.hostname.replace(/^www\./, "");
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
-    if (!["criterionchannel.com", "films.criterionchannel.com", "criterion.com"].includes(hostname)) {
+    const isCriterionChannel = hostname === "criterionchannel.com" || hostname.endsWith(".criterionchannel.com");
+    if (hostname !== "criterion.com" && !isCriterionChannel) {
       return false;
     }
 
@@ -349,7 +350,12 @@
   }
 
   function getAnchorTitle(anchor) {
+    const labelIds = normalizeWhitespace(anchor.getAttribute("aria-labelledby"));
+    const labelledTitle = labelIds
+      ? labelIds.split(" ").map((id) => document.getElementById(id)?.textContent).join(" ")
+      : "";
     const textCandidates = [
+      labelledTitle,
       anchor.getAttribute("aria-label"),
       anchor.querySelector("img")?.getAttribute("alt"),
       anchor.title,
@@ -530,10 +536,12 @@
       .split("\n")
       .map((line) => normalizeWhitespace(line))
       .filter(Boolean);
-    const year = extractYear(combinedText);
+    // Playlist cards show a title, year, and runtime. Their text has no credits.
+    const isPlaylistCard = Boolean(anchor.closest("[data-card-image-hover]"));
+    const year = extractYear(isPlaylistCard ? lines.filter((line) => line !== title).join(" ") : combinedText);
     const tooltipDirector = extractDirectorFromTooltip(tooltipText);
-    const director = tooltipDirector || extractDirector(lines, title);
-    const country = extractCountryFromTooltip(tooltipText, year) || extractCountry(combinedText, year);
+    const director = tooltipDirector || (isPlaylistCard ? "" : extractDirector(lines, title));
+    const country = extractCountryFromTooltip(tooltipText, year) || (isPlaylistCard ? "" : extractCountry(combinedText, year));
     return {
       key: anchor.href,
       node: container,

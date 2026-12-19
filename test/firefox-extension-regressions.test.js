@@ -216,7 +216,7 @@ function matchesSimpleSelector(node, selector) {
 
   if (selector.startsWith("[") && selector.endsWith("]")) {
     const attrSelector = selector.slice(1, -1);
-    if (attrSelector === "data-collection-slug" || attrSelector === "data-product-id" || attrSelector === "data-tooltip" || attrSelector === "data-item-type") {
+    if (attrSelector === "data-collection-slug" || attrSelector === "data-product-id" || attrSelector === "data-tooltip" || attrSelector === "data-item-type" || attrSelector === "data-card-image-hover") {
       return node.getAttribute(attrSelector) !== null;
     }
     if (attrSelector === "class*='item-type-'" || attrSelector === 'class*="item-type-"') {
@@ -289,17 +289,18 @@ function createOverlayContext() {
   return context;
 }
 
-function createDomScraperContext() {
+function createDomScraperContext(elementsById = new Map()) {
   const document = {
-    getElementById() {
-      return null;
+    getElementById(id) {
+      return elementsById.get(id) ?? null;
     }
   };
 
   const context = {
     console,
     document,
-    HTMLAnchorElement: FakeAnchorElement
+    HTMLAnchorElement: FakeAnchorElement,
+    URL
   };
 
   context.window = context;
@@ -953,6 +954,54 @@ test("deferred candidate merges preserve previously queued below-the-fold work",
   assert.equal(mergedAgain.size, 2);
   assert.equal(mergedAgain.get(firstNode).film.title, "First");
   assert.equal(mergedAgain.get(secondNode).film.title, "Second");
+});
+
+test("extension runs on regional Criterion Channel sites and reads their film cards", () => {
+  const manifest = require("../firefox-extension/manifest.json");
+  const match = "https://*.criterionchannel.com/*";
+  assert.ok(manifest.host_permissions.includes(match));
+  assert.ok(manifest.content_scripts.some(({ matches, js, css }) =>
+    matches.includes(match) &&
+    js.includes("src/content/dom-scraper.js") &&
+    js.includes("src/content/criterion-overlay.js") &&
+    css.includes("src/content/overlay.css")
+  ));
+
+  const heading = new FakeElement("h3");
+  heading.textContent = "Jennifer’s Body";
+  const titleId = "playlist-card-title-sqbF7lmY";
+  const context = createDomScraperContext(new Map([[titleId, heading]]));
+  const { isLikelyFilmLink } = context.__criterionOverlayDomTest;
+  for (const hostname of ["criterionchannel.com", "www.criterionchannel.com", "films.criterionchannel.com", "ca.criterionchannel.com", "region.criterionchannel.com", "www.criterion.com"]) {
+    const link = new FakeAnchorElement({ href: `https://${hostname}/films/sqbF7lmY/jennifer-s-body` });
+    assert.equal(isLikelyFilmLink(link), true, hostname);
+  }
+  for (const hostname of ["notcriterionchannel.com", "criterionchannel.com.example.org"]) {
+    const link = new FakeAnchorElement({ href: `https://${hostname}/films/sqbF7lmY/jennifer-s-body` });
+    assert.equal(isLikelyFilmLink(link), false, hostname);
+  }
+
+  const root = new FakeElement("section");
+  const card = root.appendChild(new FakeElement("li"));
+  card.innerText = "Jennifer’s Body\n2009\n1 hr 42 min";
+  const content = card.appendChild(new FakeElement("div", [], { "data-card-image-hover": "true" }));
+  const anchor = content.appendChild(new FakeAnchorElement({
+    href: "https://ca.criterionchannel.com/films/sqbF7lmY/jennifer-s-body",
+    "aria-labelledby": titleId
+  }));
+  const collection = new FakeAnchorElement({
+    href: "https://ca.criterionchannel.com/collections/xCpV8v1g/christmas-crime"
+  });
+  root.setQuerySelectorAll("a[href]", [anchor, collection]);
+
+  const films = context.CriterionOverlayDom.collectFilms(root);
+  assert.equal(films.length, 1);
+  assert.equal(films[0].node, card);
+  assert.equal(films[0].film.title, "Jennifer’s Body");
+  assert.equal(films[0].film.year, 2009);
+  assert.equal(films[0].film.director, "");
+  assert.equal(films[0].film.country, "");
+  assert.equal(films[0].film.url, anchor.href);
 });
 
 test("scraper blocks film-looking links under blocked row headers", () => {
