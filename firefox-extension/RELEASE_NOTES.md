@@ -1,5 +1,10 @@
 # Criterion IMDb Overlay Release Notes
 
+## 0.1.7
+
+- Added IMDb overlays on regional Criterion Channel sites, including Canada.
+- Read film titles and years from the current Criterion Channel cards and use IMDb metadata for credits when available.
+
 ## 0.1.6
 
 Release date: 2026-06-08

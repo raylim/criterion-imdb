@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Criterion IMDb Overlay",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Overlay IMDb ratings and film metadata on Criterion pages.",
   "homepage_url": "https://raylim.github.io/criterion-imdb/",
   "permissions": [
@@ -9,9 +9,7 @@
   ],
   "host_permissions": [
     "https://www.criterion.com/*",
-    "https://criterionchannel.com/*",
-    "https://www.criterionchannel.com/*",
-    "https://films.criterionchannel.com/*",
+    "https://*.criterionchannel.com/*",
     "https://raylim.github.io/*",
     "https://raw.githubusercontent.com/*",
     "https://www.omdbapi.com/*",
@@ -32,9 +30,7 @@
     {
       "matches": [
         "https://www.criterion.com/*",
-        "https://criterionchannel.com/*",
-        "https://www.criterionchannel.com/*",
-        "https://films.criterionchannel.com/*"
+        "https://*.criterionchannel.com/*"
       ],
       "js": [
         "src/content/dom-scraper.js",
